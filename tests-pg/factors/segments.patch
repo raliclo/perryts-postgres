@@ -1,0 +1,34 @@
+--- a/src/pg/query.ts
++++ b/src/pg/query.ts
+@@ -70,6 +70,7 @@
+     private readonly owner: QueryOwner;
+     private result: Result;
+     private results: Result[] | null = null;
++    private segment: unknown[] = [];
+     private reader: RowReader | null = null;
+     /** A type parser threw; the rest of the rows is skipped. */
+     private failure: { error: unknown } | null = null;
+@@ -158,7 +159,11 @@
+             return;
+         }
+         try {
+-            this.result.rows.push(reader.read(buf, bytes, start));
++            this.segment.push(reader.read(buf, bytes, start));
++            if (this.segment.length >= 1000) {
++                this.result.rows = this.result.rows.concat(this.segment);
++                this.segment = [];
++            }
+         } catch (e) {
+             this.failure = { error: e };
+         }
+@@ -166,6 +171,10 @@
+ 
+     complete(tag: string): void {
+         this.nextResult();
++        if (this.segment.length > 0) {
++            this.result.rows = this.result.rows.concat(this.segment);
++            this.segment = [];
++        }
+         this.result.addCommandComplete(tag);
+     }
+ 

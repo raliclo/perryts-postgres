@@ -1,0 +1,11 @@
+--- a/src/pg/result.ts
++++ b/src/pg/result.ts
+@@ -219,7 +219,7 @@
+             return row;
+         }
+         const names = this.names;
+-        const row: Row = { ...this.template };
++        const row: Row = {};
+         for (let i = 0; i < count; i++) {
+             const length = (bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3];
+             at += 4;

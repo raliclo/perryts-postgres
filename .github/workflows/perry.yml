@@ -1,0 +1,66 @@
+name: Perry
+
+# The answers of the native programs against pg, and an experiment on their
+# memory. Uses the Perry release from npm.
+on:
+  push:
+    branches: ["experiment/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perry-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  perry:
+    name: ${{ matrix.job }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        job: [answers, memory]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: npm install -g @perryts/perry@0.5.1665 && perry --version
+      - name: PostgreSQL
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install --quiet postgresql@17
+            bin="$(brew --prefix postgresql@17)/bin"
+          else
+            bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
+          fi
+          "$bin/postgres" --version
+          echo "PG_BIN=$bin" >> "$GITHUB_ENV"
+          PG_BIN="$bin" node tests-pg/db.mjs start
+      - name: Every answer against pg
+        if: matrix.job == 'answers'
+        run: |
+          mkdir -p tests-pg/out
+          perry compile tests-pg/run-ours.ts -o tests-pg/out/run-ours
+          node tests-pg/compare.mjs --ours ./tests-pg/out/run-ours
+      - name: Cursors and streams
+        if: ${{ !cancelled() && matrix.job == 'answers' }}
+        run: |
+          perry compile tests-pg/streams.ts -o tests-pg/out/streams
+          ./tests-pg/out/streams
+      - name: Memory
+        if: matrix.job == 'memory'
+        shell: bash
+        run: |
+          set -o pipefail
+          node tests-pg/factorial.mjs --rounds 4 --count 200 | tee memory.txt
+          { echo '```'; cat memory.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
