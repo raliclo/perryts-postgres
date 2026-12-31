@@ -4,6 +4,7 @@ name: Benchmark
 # Shared runners vary a lot: read the ratios, not the milliseconds.
 on:
   push:
+    branches-ignore: ["experiment/**"]
   workflow_dispatch:
 
 permissions:

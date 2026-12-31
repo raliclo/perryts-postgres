@@ -1,0 +1,52 @@
+name: Perry
+
+# The answers of the native programs against pg, and an experiment on their
+# memory. Uses the Perry release from npm.
+on:
+  push:
+    branches: ["experiment/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perry-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  perry:
+    name: ${{ matrix.job }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        job: [memory]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: PostgreSQL
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install --quiet postgresql@17
+            bin="$(brew --prefix postgresql@17)/bin"
+          else
+            bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
+          fi
+          "$bin/postgres" --version
+          echo "PG_BIN=$bin" >> "$GITHUB_ENV"
+          PG_BIN="$bin" node tests-pg/db.mjs start
+      - name: Small queries
+        run: |
+          git fetch -q origin a6693a4e 66df5bc 2>/dev/null || git fetch -q --unshallow origin pg-compat
+          for c in a6693a4 66df5bc; do mkdir -p old/$c; git archive $c src package.json tsconfig.json | tar -x -C old/$c; ln -s $PWD/node_modules old/$c/node_modules; done
+          node tests-pg/small.mjs 8 pg=pg a6693a4=../old/a6693a4/src/pg/index.ts 66df5bc=../old/66df5bc/src/pg/index.ts now=../src/pg/index.ts
