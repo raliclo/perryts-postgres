@@ -72,10 +72,10 @@ function wholeNumber(s: string): number {
 // How a column is read. The built-in parsers have a direct path; a parser
 // the application set gets the text, as in pg.
 const READ_PARSER = 0;
-const READ_TEXT = 1;
-const READ_INTEGER = 2;
-const READ_BOOL = 3;
-const READ_DATE = 4;
+export const READ_TEXT = 1;
+export const READ_INTEGER = 2;
+export const READ_BOOL = 3;
+export const READ_DATE = 4;
 const READ_FLOAT = 5;
 
 function readerFor(parser: TypeParser): number {
@@ -129,8 +129,8 @@ function rowMaker(names: string[]): RowMaker | null {
 /** Turns the DataRow messages of one result into rows. */
 export class RowReader {
     readonly fields: FieldDef[] = [];
-    private readonly names: string[] = [];
-    private readonly kinds: number[] = [];
+    protected readonly names: string[] = [];
+    protected readonly kinds: number[] = [];
     private readonly parsers: TypeParser[] = [];
     private readonly asArray: boolean;
     private readonly maker: RowMaker | null;
@@ -237,7 +237,7 @@ export class RowReader {
         return row;
     }
 
-    private cell(i: number, buf: Buffer, bytes: Uint8Array, a: number, b: number): unknown {
+    protected cell(i: number, buf: Buffer, bytes: Uint8Array, a: number, b: number): unknown {
         switch (this.kinds[i]) {
             case READ_TEXT:
                 return this.text(i, buf, bytes, a, b);
@@ -280,7 +280,7 @@ export class RowReader {
 
     /** `YYYY-MM-DD`, then optionally ` HH:MM:SS[.ffffff]`, then optionally an
      *  offset. Anything else goes through the general parser. */
-    private date(buf: Buffer, bytes: Uint8Array, a: number, b: number): Date | number | null {
+    protected date(buf: Buffer, bytes: Uint8Array, a: number, b: number): Date | number | null {
         const length = b - a;
         const year = length >= 10 ? number4(bytes, a) : 0;
         if (year < 100 || bytes[a + 4] !== 45 || bytes[a + 7] !== 45 || bytes[b - 1] === 67 /* BC */) {

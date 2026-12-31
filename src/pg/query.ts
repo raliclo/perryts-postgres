@@ -2,6 +2,7 @@
 
 import type { QuerySink } from '../connection';
 import type { TxnStatus } from '../protocol/decoder';
+import { JsonReader } from './json';
 import { Result, RowReader } from './result';
 import type { CustomTypesConfig } from './types';
 import { prepareValue } from './utils';
@@ -24,7 +25,7 @@ export interface QueryConfig<I = any[]> {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface QueryArrayConfig<I = any[]> extends QueryConfig<I> {
-    rowMode: 'array';
+    rowMode: 'array' | 'json';
 }
 
 /** What the client needs to hear from its running query. */
@@ -71,6 +72,7 @@ export class Query implements Operation {
     private result: Result;
     private results: Result[] | null = null;
     private reader: RowReader | null = null;
+    private json: JsonReader | null = null;
     /** A type parser threw; the rest of the rows is skipped. */
     private failure: { error: unknown } | null = null;
     private reported: boolean = false;
@@ -148,17 +150,26 @@ export class Query implements Operation {
 
     fields(payload: Buffer): void {
         this.nextResult();
-        this.reader = new RowReader(payload, this.types, this.rowMode === 'array');
+        if (this.rowMode === 'json') {
+            this.json = new JsonReader(payload, this.types);
+            this.reader = this.json;
+        } else {
+            this.reader = new RowReader(payload, this.types, this.rowMode === 'array');
+        }
         this.result.fields = this.reader.fields;
     }
 
-    row(buf: Buffer, bytes: Uint8Array, start: number, _end: number): void {
+    row(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
         const reader = this.reader;
         if (reader === null || this.failure !== null || this.reported) {
             return;
         }
         try {
-            this.result.rows.push(reader.read(buf, bytes, start));
+            if (this.json !== null) {
+                this.json.add(buf, bytes, start, end);
+            } else {
+                this.result.rows.push(reader.read(buf, bytes, start));
+            }
         } catch (e) {
             this.failure = { error: e };
         }
@@ -166,6 +177,10 @@ export class Query implements Operation {
 
     complete(tag: string): void {
         this.nextResult();
+        if (this.json !== null) {
+            (this.result as unknown as { json: Buffer }).json = this.json.finish();
+            this.json = null;
+        }
         this.result.addCommandComplete(tag);
     }
 

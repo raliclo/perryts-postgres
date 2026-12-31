@@ -1,7 +1,6 @@
-name: Perry
+name: JSON experiment
 
-# The answers of the native programs against pg, and an experiment on their
-# memory. Uses the Perry release from npm.
+# Rows written as JSON without objects in between. Uses the Perry release from npm.
 on:
   push:
     branches: ["experiment/**"]
@@ -22,8 +21,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        job: [answers, memory]
+        os: [ubuntu-latest]
+        job: [json]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -46,21 +45,18 @@ jobs:
           "$bin/postgres" --version
           echo "PG_BIN=$bin" >> "$GITHUB_ENV"
           PG_BIN="$bin" node tests-pg/db.mjs start
-      - name: Every answer against pg
-        if: matrix.job == 'answers'
+      - name: Compile
         run: |
           mkdir -p tests-pg/out
-          perry compile tests-pg/run-ours.ts -o tests-pg/out/run-ours
-          node tests-pg/compare.mjs --ours ./tests-pg/out/run-ours
-      - name: Cursors and streams
-        if: ${{ !cancelled() && matrix.job == 'answers' }}
+          for f in json json-bench-pg json-bench-ours; do perry compile tests-pg/$f.ts -o tests-pg/out/$f; done
+      - name: The same bytes as JSON.stringify
         run: |
-          perry compile tests-pg/streams.ts -o tests-pg/out/streams
-          ./tests-pg/out/streams
-      - name: Memory
-        if: matrix.job == 'memory'
+          node --import tsx tests-pg/json.ts
+          bun tests-pg/json.ts
+          ./tests-pg/out/json
+      - name: Speed
         shell: bash
         run: |
           set -o pipefail
-          node tests-pg/factorial.mjs --rounds 4 --count 200 | tee memory.txt
-          { echo '```'; cat memory.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          node tests-pg/json-bench.mjs --rounds 5 --perry ./tests-pg/out | tee json.txt
+          { echo '```'; cat json.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
