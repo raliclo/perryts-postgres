@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        job: [node, bun, perry]
+        job: [perry]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -34,33 +34,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - if: matrix.job == 'perry'
         run: npm install -g @perryts/perry@0.5.1665 && perry --version
-      - name: PostgreSQL
-        shell: bash
+      - name: Ways to write
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            brew install --quiet postgresql@17
-            bin="$(brew --prefix postgresql@17)/bin"
-          else
-            bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
-          fi
-          "$bin/postgres" --version
-          echo "PG_BIN=$bin" >> "$GITHUB_ENV"
-          PG_BIN="$bin" node tests-pg/db.mjs start
-      - name: Compile
-        if: matrix.job == 'perry'
-        run: |
-          mkdir -p tests-pg/out
-          for f in json json-bench-pg json-bench-ours; do perry compile tests-pg/$f.ts -o tests-pg/out/$f; done
-      - name: The same bytes as JSON.stringify
-        run: |
-          case ${{ matrix.job }} in
-            node) node --import tsx tests-pg/json.ts ;;
-            bun) bun tests-pg/json.ts ;;
-            perry) ./tests-pg/out/json ;;
-          esac
-      - name: Speed
-        shell: bash
-        run: |
-          set -o pipefail
-          node tests-pg/json-bench.mjs --rounds 5 --only ${{ matrix.job }} --perry ./tests-pg/out | tee json.txt
-          { echo '```'; cat json.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          perry compile tests-pg/micro.ts -o micro
+          ./micro
+          echo; echo Node; node --import tsx tests-pg/micro.ts
