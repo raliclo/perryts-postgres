@@ -8,7 +8,8 @@ export async function jsonBench(D: any): Promise<void> {
     const rows = Number(process.argv[3]);
     const calls = Number(process.argv[4]);
     const at = process.argv[5] === 'varied' ? "now() + g * interval '61.007 s'" : 'now()';
-    const query = "select g as id, (g*7)::bigint as big, 'customer name '||g as name, (g*1.25)::numeric(12,2) as amount, "
+    const name = process.argv[5] === 'nulls' ? "case when g%5=0 then null when g%7=0 then '客戶 '||g else 'customer name '||g end" : "'customer name '||g";
+    const query = "select g as id, (g*7)::bigint as big, " + name + " as name, (g*1.25)::numeric(12,2) as amount, "
         + 'g%2=0 as active, ' + at + " as at, current_date as day, 'note '||g as note from generate_series(1," + rows + ') g';
     const p = new D.Pool({ connectionString: databaseUrl(), max: 1 });
     const once = async (): Promise<Buffer> => {
@@ -23,7 +24,7 @@ export async function jsonBench(D: any): Promise<void> {
     for (let i = 0; i < calls; i++) size = (await once()).length;
     const ms = Date.now() - start;
     const cpu = process.cpuUsage(before);
-    if (size < rows * 100) throw new Error('wrong size ' + size);
+    if (size < rows * 90) throw new Error('wrong size ' + size);
     console.log('cpu\t' + ((cpu.user + cpu.system) / 1000 / calls).toFixed(4));
     console.log('ms\t' + (ms / calls).toFixed(4));
     await p.end();

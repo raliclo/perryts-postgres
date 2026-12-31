@@ -1,10 +1,17 @@
 // `rowMode: 'json'`: DataRow messages written as JSON directly, without rows,
 // strings or numbers in between. The bytes are those of JSON.stringify(result.rows).
 
+import { isPerry } from '../transport/net-socket';
 import { READ_BOOL, READ_DATE, READ_INTEGER, READ_TEXT, RowReader } from './result';
 import type { CustomTypesConfig } from './types';
 
 const HEX = '0123456789abcdef';
+
+// `00` to `99`
+const TWO: string[] = [];
+for (let i = 0; i < 100; i++) {
+    TWO.push((i < 10 ? '0' : '') + i);
+}
 
 export class JsonReader extends RowReader {
     private out: Uint8Array = new Uint8Array(65536);
@@ -17,6 +24,18 @@ export class JsonReader extends RowReader {
     // The previous day of each column, as a number and as `"2026-01-31T`.
     private readonly day: number[] = [];
     private readonly dayText: Uint8Array[] = [];
+
+    // Compiled by Perry, storing a byte costs more than appending a whole cell
+    // to a string, and a call into Buffer as much as reading 60 bytes. There
+    // each chunk is decoded once and the output is put together from slices.
+    private readonly strings: boolean = isPerry();
+    private readonly heads: string[] = [];
+    private readonly dayString: string[] = [];
+    private chunk: Buffer | null = null;
+    private chunkText: string = '';
+    private pending: string = '[';
+    private readonly done: Buffer[] = [];
+    private rows: number = 0;
 
     constructor(payload: Buffer, types: CustomTypesConfig | undefined) {
         super(payload, types, false);
@@ -31,6 +50,8 @@ export class JsonReader extends RowReader {
                 simple = false;
             }
             seen.add(name);
+            this.heads.push((i === 0 ? '{' : ',') + JSON.stringify(name) + ':');
+            this.dayString.push('');
             this.keys.push(plain(Buffer.from((i === 0 ? '{' : ',') + JSON.stringify(name) + ':')));
             this.day.push(NaN);
             this.dayText.push(none);
@@ -39,6 +60,10 @@ export class JsonReader extends RowReader {
     }
 
     add(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
+        if (this.strings) {
+            this.addString(buf, bytes, start);
+            return;
+        }
         // At worst every byte becomes \u00xx.
         this.reserve((end - start) * 6 + 2);
         if (this.used > 1) {
@@ -101,7 +126,93 @@ export class JsonReader extends RowReader {
         this.out[this.used++] = 125;
     }
 
+    private addString(buf: Buffer, bytes: Uint8Array, start: number): void {
+        let text = this.rows > 0 ? ',' : '';
+        this.rows += 1;
+        if (!this.simple) {
+            this.push(text + JSON.stringify(this.read(buf, bytes, start)));
+            return;
+        }
+        if (buf !== this.chunk) {
+            this.chunk = buf;
+            this.chunkText = buf.toString('latin1');
+        }
+        const chunk = this.chunkText;
+        const count = this.kinds.length;
+        let at = start + 2;
+        for (let i = 0; i < count; i++) {
+            const length = (bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3];
+            at += 4;
+            text += this.heads[i];
+            if (length < 0) {
+                text += 'null';
+                continue;
+            }
+            const stop = at + length;
+            switch (this.kinds[i]) {
+                case READ_TEXT:
+                    if (length <= 64 && isPlain(bytes, at, stop)) {
+                        text += '"' + chunk.slice(at, stop) + '"';
+                    } else {
+                        text += JSON.stringify(buf.toString('utf8', at, stop));
+                    }
+                    break;
+                case READ_INTEGER:
+                    text += chunk.slice(at, stop);
+                    break;
+                case READ_BOOL:
+                    text += bytes[at] === 116 ? 'true' : 'false';
+                    break;
+                case READ_DATE:
+                    text += this.whenString(i, buf, bytes, at, stop);
+                    break;
+                default: {
+                    const json = JSON.stringify(this.cell(i, buf, bytes, at, stop));
+                    if (json === undefined) {
+                        this.push((this.rows > 1 ? ',' : '') + JSON.stringify(this.read(buf, bytes, start)));
+                        return;
+                    }
+                    text += json;
+                }
+            }
+            at = stop;
+        }
+        this.push(text + '}');
+    }
+
+    /** Finished text goes into buffers: one string of everything would have to
+     *  be held twice at the end. */
+    private push(row: string): void {
+        this.pending += row;
+        if (this.pending.length >= 65536) {
+            this.done.push(Buffer.from(this.pending));
+            this.pending = '';
+        }
+    }
+
+    private whenString(i: number, buf: Buffer, bytes: Uint8Array, a: number, b: number): string {
+        const ms = this.moment(bytes, a, b);
+        if (!(ms > -62135596800000 && ms < 253402300800000)) { // years 1 to 9999
+            return JSON.stringify(this.date(buf, bytes, a, b));
+        }
+        const day = Math.floor(ms / 86400000);
+        if (day !== this.day[i]) {
+            this.day[i] = day;
+            this.dayString[i] = '"' + new Date(ms).toISOString().slice(0, 11);
+        }
+        const rest = ms - day * 86400000;
+        const seconds = Math.floor(rest / 1000);
+        const minutes = Math.floor(seconds / 60);
+        const thousandths = rest - seconds * 1000;
+        return this.dayString[i] + TWO[Math.floor(minutes / 60)] + ':' + TWO[minutes % 60] + ':' + TWO[seconds % 60]
+            + '.' + Math.floor(thousandths / 100) + TWO[thousandths % 100] + 'Z"';
+    }
+
     finish(): Buffer {
+        if (this.strings) {
+            this.done.push(Buffer.from(this.pending + ']'));
+            return this.done.length === 1 ? this.done[0] : Buffer.concat(this.done);
+        }
         this.reserve(1);
         this.out[this.used++] = 93;
         return Buffer.from(this.out.buffer as ArrayBuffer, 0, this.used);
@@ -197,6 +308,17 @@ export class JsonReader extends RowReader {
         wider.set(this.out.subarray(0, this.used));
         this.out = wider;
     }
+}
+
+/** ASCII without anything that JSON escapes. */
+function isPlain(bytes: Uint8Array, a: number, b: number): boolean {
+    for (let k = a; k < b; k++) {
+        const c = bytes[k];
+        if (c < 32 || c > 126 || c === 34 || c === 92) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function two(out: Uint8Array, at: number, n: number): void {
