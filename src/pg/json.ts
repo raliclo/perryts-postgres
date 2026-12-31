@@ -33,7 +33,8 @@ export class JsonReader extends RowReader {
     private readonly strings: boolean = isPerry();
     private readonly heads: string[] = [];
     private readonly dayString: string[] = [];
-    private pending: string = '[';
+    private pending: string[] = ['['];
+    private pendingLength: number = 0;
     private readonly done: Buffer[] = [];
     private rows: number = 0;
 
@@ -179,10 +180,13 @@ export class JsonReader extends RowReader {
     /** Finished text goes into buffers: one string of everything would have to
      *  be held twice at the end. */
     private push(row: string): void {
-        this.pending += row;
-        if (this.pending.length >= 65536) {
-            this.done.push(Buffer.from(this.pending));
-            this.pending = '';
+        // Joined at the end: appending to a long string in a field copies it.
+        this.pending.push(row);
+        this.pendingLength += row.length;
+        if (this.pendingLength >= 65536) {
+            this.done.push(Buffer.from(this.pending.join('')));
+            this.pending = [];
+            this.pendingLength = 0;
         }
     }
 
@@ -206,7 +210,8 @@ export class JsonReader extends RowReader {
 
     finish(): Buffer {
         if (this.strings) {
-            this.done.push(Buffer.from(this.pending + ']'));
+            this.pending.push(']');
+            this.done.push(Buffer.from(this.pending.join('')));
             return this.done.length === 1 ? this.done[0] : Buffer.concat(this.done);
         }
         this.reserve(1);
