@@ -27,12 +27,12 @@ export class JsonReader extends RowReader {
 
     // Compiled by Perry, storing a byte costs more than appending a whole cell
     // to a string, and a call into Buffer as much as reading 60 bytes. There
-    // each chunk is decoded once and the output is put together from slices.
+    // each row is decoded once and the output is put together from slices.
+    // Not a whole chunk: lengths and NULLs are not ASCII, and a slice of such
+    // a string takes time in proportion to its position.
     private readonly strings: boolean = isPerry();
     private readonly heads: string[] = [];
     private readonly dayString: string[] = [];
-    private chunk: Buffer | null = null;
-    private chunkText: string = '';
     private pending: string = '[';
     private readonly done: Buffer[] = [];
     private rows: number = 0;
@@ -61,7 +61,7 @@ export class JsonReader extends RowReader {
 
     add(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
         if (this.strings) {
-            this.addString(buf, bytes, start);
+            this.addString(buf, bytes, start, end);
             return;
         }
         // At worst every byte becomes \u00xx.
@@ -126,18 +126,14 @@ export class JsonReader extends RowReader {
         this.out[this.used++] = 125;
     }
 
-    private addString(buf: Buffer, bytes: Uint8Array, start: number): void {
+    private addString(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
         let text = this.rows > 0 ? ',' : '';
         this.rows += 1;
         if (!this.simple) {
             this.push(text + JSON.stringify(this.read(buf, bytes, start)));
             return;
         }
-        if (buf !== this.chunk) {
-            this.chunk = buf;
-            this.chunkText = buf.toString('latin1');
-        }
-        const chunk = this.chunkText;
+        const row = end - start <= 1000 ? buf.toString('latin1', start, end) : '';
         const count = this.kinds.length;
         let at = start + 2;
         for (let i = 0; i < count; i++) {
@@ -151,14 +147,14 @@ export class JsonReader extends RowReader {
             const stop = at + length;
             switch (this.kinds[i]) {
                 case READ_TEXT:
-                    if (length <= 64 && isPlain(bytes, at, stop)) {
-                        text += '"' + chunk.slice(at, stop) + '"';
+                    if (length <= 64 && row !== '' && isPlain(bytes, at, stop)) {
+                        text += '"' + row.slice(at - start, stop - start) + '"';
                     } else {
                         text += JSON.stringify(buf.toString('utf8', at, stop));
                     }
                     break;
                 case READ_INTEGER:
-                    text += chunk.slice(at, stop);
+                    text += row !== '' ? row.slice(at - start, stop - start) : buf.toString('latin1', at, stop);
                     break;
                 case READ_BOOL:
                     text += bytes[at] === 116 ? 'true' : 'false';

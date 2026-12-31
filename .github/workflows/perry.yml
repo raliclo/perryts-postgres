@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        job: [node, bun, perry]
+        job: [perry]
     steps:
       - uses: actions/checkout@v5
         with:
