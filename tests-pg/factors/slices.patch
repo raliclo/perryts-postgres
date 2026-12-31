@@ -1,5 +1,44 @@
+diff --git a/src/pg/cursor.ts b/src/pg/cursor.ts
+index 8ef9574..6a94a40 100644
+--- a/src/pg/cursor.ts
++++ b/src/pg/cursor.ts
+@@ -229,12 +229,12 @@ export class Cursor extends EventEmitter implements Operation, OperationSource {
+     }
+ 
+     /** @internal */
+-    row(buf: Buffer, bytes: Uint8Array, start: number, _end: number): void {
++    row(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
+         if (this.reader === null || this.failure !== null || this.closing) {
+             return;
+         }
+         try {
+-            const row = this.reader.read(buf, bytes, start);
++            const row = this.reader.read(buf, bytes, start, end);
+             if (this.rows.push(row) === 1) {
+                 this.rowEvents = this.listenerCount('row') > 0;
+             }
+diff --git a/src/pg/query.ts b/src/pg/query.ts
+index 3609286..d17d207 100644
+--- a/src/pg/query.ts
++++ b/src/pg/query.ts
+@@ -152,13 +152,13 @@ export class Query implements Operation {
+         this.result.fields = this.reader.fields;
+     }
+ 
+-    row(buf: Buffer, bytes: Uint8Array, start: number, _end: number): void {
++    row(buf: Buffer, bytes: Uint8Array, start: number, end: number): void {
+         const reader = this.reader;
+         if (reader === null || this.failure !== null || this.reported) {
+             return;
+         }
+         try {
+-            this.result.rows.push(reader.read(buf, bytes, start));
++            this.result.rows.push(reader.read(buf, bytes, start, end));
+         } catch (e) {
+             this.failure = { error: e };
+         }
 diff --git a/src/pg/result.ts b/src/pg/result.ts
-index 9129184..11c6f56 100644
+index 9129184..faa93f7 100644
 --- a/src/pg/result.ts
 +++ b/src/pg/result.ts
 @@ -144,6 +144,12 @@ export class RowReader {
@@ -7,27 +46,36 @@ index 9129184..11c6f56 100644
      private readonly lastStart: number[] = [];
      private readonly lastLength: number[] = [];
 +    // Compiled by Perry, a call into Buffer costs as much as reading 60 bytes,
-+    // whatever its length. There each chunk is decoded once, and short ASCII
++    // whatever its length. There each row is decoded once, and short ASCII
 +    // texts are slices of it.
 +    private readonly slices: boolean = isPerry();
-+    private chunk: Buffer | null = null;
-+    private chunkText: string = '';
++    private rowText: string = '';
++    private rowStart: number = 0;
      // The previous day, for dates that repeat it.
      private localDay: number = -1;
      private localDayMs: number = 0;
-@@ -258,6 +264,16 @@ export class RowReader {
+@@ -187,7 +193,11 @@ export class RowReader {
+         }
+     }
+ 
+-    read(buf: Buffer, bytes: Uint8Array, start: number): Row | unknown[] {
++    read(buf: Buffer, bytes: Uint8Array, start: number, end: number): Row | unknown[] {
++        if (this.slices) {
++            this.rowText = end - start <= 1000 ? buf.toString('latin1', start, end) : '';
++            this.rowStart = start;
++        }
+         const count = this.kinds.length;
+         let at = start + 2; // column count
+         if (this.maker !== null) {
+@@ -258,6 +268,12 @@ export class RowReader {
  
      private text(i: number, buf: Buffer, bytes: Uint8Array, a: number, b: number): string {
          const length = b - a;
 +        if (this.slices) {
-+            if (length > 64 || !isAscii(bytes, a, b)) {
++            if (length > 64 || this.rowText === '' || !isAscii(bytes, a, b)) {
 +                return buf.toString('utf8', a, b);
 +            }
-+            if (buf !== this.chunk) {
-+                this.chunk = buf;
-+                this.chunkText = buf.toString('latin1');
-+            }
-+            return this.chunkText.slice(a, b);
++            return this.rowText.slice(a - this.rowStart, b - this.rowStart);
 +        }
          if (length === this.lastLength[i]) {
              // Backwards: numbers and names with a serial differ at the end.
