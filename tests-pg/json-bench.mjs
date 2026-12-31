@@ -1,4 +1,4 @@
-// node tests-pg/json-bench.mjs [--rounds 5] [--perry folder with compiled json-bench-pg and json-bench-ours]
+// node tests-pg/json-bench.mjs [--rounds 5] [--only node|bun|perry] [--perry folder with compiled json-bench-pg and json-bench-ours]
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 
@@ -9,6 +9,8 @@ const folder = option('--perry', '');
 const scale = Number(option('--scale', '1'));
 const runtimes = { node: (w) => ['node', '--import', 'tsx', `tests-pg/json-bench-${w}.ts`], bun: (w) => ['bun', `tests-pg/json-bench-${w}.ts`] };
 if (folder) runtimes.perry = (w) => [`${folder}/json-bench-${w}`];
+const only = option('--only', '');
+for (const rt of Object.keys(runtimes)) if (only && rt !== only) delete runtimes[rt];
 const ways = [['pg, JSON.stringify', 'pg', 'objects'], ['ours, JSON.stringify', 'ours', 'objects'], ['ours, direct', 'ours', 'direct'], ['ours, json_agg on the server', 'ours', 'server']];
 const sizes = [[100, 2000, 'same'], [10000, 60, 'same'], [10000, 60, 'varied']];
 const PEAK = 'import os,sys\npid=os.fork()\nif pid==0: os.execvp(sys.argv[1],sys.argv[1:])\n'
