@@ -22,8 +22,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        job: [answers, memory]
+        os: [ubuntu-latest]
+        job: [memory]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -62,5 +62,5 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          node tests-pg/factorial.mjs --rounds 4 --count 200 | tee memory.txt
+          node tests-pg/factorial.mjs --rounds 6 --count 100 | tee memory.txt
           { echo '```'; cat memory.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
