@@ -1,5 +1,5 @@
-// Experiment: DataRow messages written as JSON directly, without rows, strings
-// or numbers in between. The bytes are those of JSON.stringify(result.rows).
+// `rowMode: 'json'`: DataRow messages written as JSON directly, without rows,
+// strings or numbers in between. The bytes are those of JSON.stringify(result.rows).
 
 import { READ_BOOL, READ_DATE, READ_INTEGER, READ_TEXT, RowReader } from './result';
 import type { CustomTypesConfig } from './types';
@@ -14,8 +14,9 @@ export class JsonReader extends RowReader {
     /** JSON.stringify leaves one of two columns with the same name, and puts
      *  names that are whole numbers first. */
     private readonly simple: boolean;
-    private readonly lastDate: Uint8Array[] = [];
-    private readonly lastJson: Uint8Array[] = [];
+    // The previous day of each column, as a number and as `"2026-01-31T`.
+    private readonly day: number[] = [];
+    private readonly dayText: Uint8Array[] = [];
 
     constructor(payload: Buffer, types: CustomTypesConfig | undefined) {
         super(payload, types, false);
@@ -31,8 +32,8 @@ export class JsonReader extends RowReader {
             }
             seen.add(name);
             this.keys.push(plain(Buffer.from((i === 0 ? '{' : ',') + JSON.stringify(name) + ':')));
-            this.lastDate.push(none);
-            this.lastJson.push(none);
+            this.day.push(NaN);
+            this.dayText.push(none);
         }
         this.simple = simple && this.names.length > 0;
     }
@@ -48,6 +49,7 @@ export class JsonReader extends RowReader {
             return;
         }
         const count = this.kinds.length;
+        const from = this.used;
         let at = start + 2;
         for (let i = 0; i < count; i++) {
             const length = (bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3];
@@ -64,7 +66,7 @@ export class JsonReader extends RowReader {
                     this.quoted(bytes, at, stop);
                     break;
                 case READ_INTEGER: {
-                    const out = this.out;
+                    const out: Uint8Array = this.out;
                     let to = this.used;
                     for (let k = at; k < stop; k++) out[to++] = bytes[k];
                     this.used = to;
@@ -81,8 +83,17 @@ export class JsonReader extends RowReader {
                 case READ_DATE:
                     this.when(i, buf, bytes, at, stop);
                     break;
-                default:
-                    this.value(this.cell(i, buf, bytes, at, stop));
+                default: {
+                    // What a parser of the application or a rarer type returned.
+                    const json = JSON.stringify(this.cell(i, buf, bytes, at, stop));
+                    if (json === undefined) {
+                        // JSON.stringify leaves such a column out.
+                        this.used = from;
+                        this.append(plain(Buffer.from(JSON.stringify(this.read(buf, bytes, start)))));
+                        return;
+                    }
+                    this.append(plain(Buffer.from(json)));
+                }
             }
             at = stop;
         }
@@ -98,7 +109,7 @@ export class JsonReader extends RowReader {
 
     private word(a: number, b: number, c: number, d: number): void {
         this.reserve(5);
-        const out = this.out;
+        const out: Uint8Array = this.out;
         const to = this.used;
         out[to] = a;
         out[to + 1] = b;
@@ -108,7 +119,7 @@ export class JsonReader extends RowReader {
     }
 
     private quoted(bytes: Uint8Array, a: number, b: number): void {
-        const out = this.out;
+        const out: Uint8Array = this.out;
         let to = this.used;
         out[to++] = 34;
         for (let k = a; k < b; k++) {
@@ -136,36 +147,40 @@ export class JsonReader extends RowReader {
         this.used = to;
     }
 
-    /** Many rows repeat the date of the row before. */
     private when(i: number, buf: Buffer, bytes: Uint8Array, a: number, b: number): void {
-        const last = this.lastDate[i];
-        const length = b - a;
-        if (last.length === length) {
-            let k = length - 1;
-            while (k >= 0 && last[k] === bytes[a + k]) k -= 1;
-            if (k < 0) {
-                this.append(this.lastJson[i]);
-                return;
-            }
+        const ms = this.moment(bytes, a, b);
+        if (!(ms > -62135596800000 && ms < 253402300800000)) { // years 1 to 9999
+            this.append(plain(Buffer.from(JSON.stringify(this.date(buf, bytes, a, b)))));
+            return;
         }
-        const json = plain(Buffer.from(JSON.stringify(this.date(buf, bytes, a, b))));
-        this.lastDate[i] = bytes.slice(a, b);
-        this.lastJson[i] = json;
-        this.append(json);
-    }
-
-    /** What a parser of the application or a rarer type returned. */
-    private value(v: unknown): void {
-        const json = JSON.stringify(v);
-        if (json === undefined) {
-            throw new Error('A type parser returned a value that JSON cannot hold');
+        const day = Math.floor(ms / 86400000);
+        if (day !== this.day[i]) {
+            this.day[i] = day;
+            this.dayText[i] = plain(Buffer.from('"' + new Date(ms).toISOString().slice(0, 11)));
         }
-        this.append(plain(Buffer.from(json)));
+        this.append(this.dayText[i]);
+        const rest = ms - day * 86400000;
+        const seconds = Math.floor(rest / 1000);
+        const minutes = Math.floor(seconds / 60);
+        const out: Uint8Array = this.out;
+        const to = this.used;
+        two(out, to, Math.floor(minutes / 60));
+        out[to + 2] = 58;
+        two(out, to + 3, minutes % 60);
+        out[to + 5] = 58;
+        two(out, to + 6, seconds % 60);
+        out[to + 8] = 46;
+        const thousandths = rest - seconds * 1000;
+        out[to + 9] = 48 + Math.floor(thousandths / 100);
+        two(out, to + 10, thousandths % 100);
+        out[to + 12] = 90; // Z
+        out[to + 13] = 34;
+        this.used = to + 14;
     }
 
     private append(part: Uint8Array): void {
-        this.reserve(part.length + 8);
-        const out = this.out;
+        this.reserve(part.length + 16);
+        const out: Uint8Array = this.out;
         let to = this.used;
         for (let k = 0; k < part.length; k++) out[to++] = part[k];
         this.used = to;
@@ -182,6 +197,12 @@ export class JsonReader extends RowReader {
         wider.set(this.out.subarray(0, this.used));
         this.out = wider;
     }
+}
+
+function two(out: Uint8Array, at: number, n: number): void {
+    const tens = Math.floor(n / 10);
+    out[at] = 48 + tens;
+    out[at + 1] = 48 + n - tens * 10;
 }
 
 function plain(b: Buffer): Uint8Array {

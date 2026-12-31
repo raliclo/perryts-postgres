@@ -25,7 +25,13 @@ export interface QueryConfig<I = any[]> {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export interface QueryArrayConfig<I = any[]> extends QueryConfig<I> {
-    rowMode: 'array' | 'json';
+    rowMode: 'array';
+}
+
+/** Asks for the bytes of `JSON.stringify(rows)` instead of rows. Not in pg. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export interface QueryJsonConfig<I = any[]> extends QueryConfig<I> {
+    rowMode: 'json';
 }
 
 /** What the client needs to hear from its running query. */
@@ -77,7 +83,7 @@ export class Query implements Operation {
     private failure: { error: unknown } | null = null;
     private reported: boolean = false;
 
-    constructor(config: Partial<QueryArrayConfig<unknown[]>>, values: unknown[] | undefined, types: CustomTypesConfig, owner: QueryOwner, callback: QueryCallback) {
+    constructor(config: Partial<QueryConfig<unknown[]>> & { rowMode?: string }, values: unknown[] | undefined, types: CustomTypesConfig, owner: QueryOwner, callback: QueryCallback) {
         this.text = config.text;
         this.name = config.name;
         this.queryTimeout = config.query_timeout ? Number(config.query_timeout) : 0;
@@ -87,7 +93,7 @@ export class Query implements Operation {
         this.queryMode = config.queryMode;
         this.owner = owner;
         this.callback = callback;
-        this.result = new Result(this.rowMode);
+        this.result = this.empty();
     }
 
     /** The messages to send. `known` is the text this connection already
@@ -137,13 +143,21 @@ export class Query implements Operation {
         }
     }
 
+    private empty(): Result {
+        const result = new Result(this.rowMode);
+        if (this.rowMode === 'json') {
+            result.json = Buffer.from('[]');
+        }
+        return result;
+    }
+
     /** Several statements in one text give several results. */
     private nextResult(): void {
         if (this.result.command !== null) {
             if (this.results === null) {
                 this.results = [this.result];
             }
-            this.result = new Result(this.rowMode);
+            this.result = this.empty();
             this.results.push(this.result);
         }
     }
@@ -178,7 +192,7 @@ export class Query implements Operation {
     complete(tag: string): void {
         this.nextResult();
         if (this.json !== null) {
-            (this.result as unknown as { json: Buffer }).json = this.json.finish();
+            this.result.json = this.json.finish();
             this.json = null;
         }
         this.result.addCommandComplete(tag);
