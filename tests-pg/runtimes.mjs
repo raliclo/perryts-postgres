@@ -1,5 +1,6 @@
 // This package on Node.js, Bun and compiled by Perry, and pg on Node.js, taking turns on one machine.
 //   node tests-pg/runtimes.mjs [--rounds 3]        needs bun and perry on the PATH, or PERRY=/path/to/perry
+// PERRY_NEXT=/path/to/perry adds a second Perry, to compare two versions.
 // Node.js and Bun run the same bundled JavaScript, so that no loader slows them. Shows the best round of each.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, statSync } from 'node:fs';
@@ -13,6 +14,7 @@ const cwd = join(dirname(fileURLToPath(import.meta.url)), '..');
 const at = process.argv.indexOf('--rounds');
 const rounds = at > 0 ? Number(process.argv[at + 1]) : 3;
 const perry = process.env.PERRY || 'perry';
+const next = process.env.PERRY_NEXT || '';
 const out = join(cwd, 'tests-pg', 'out');
 mkdirSync(out, { recursive: true });
 
@@ -30,7 +32,10 @@ const PG = ['bench-pg', 'bench-main-pg'];
 for (const name of [...OURS, ...PG, 'bench-start']) {
     buildSync({ entryPoints: [join(cwd, 'tests-pg', name + '.ts')], outfile: join(out, name + '.cjs'), bundle: true, platform: 'node', external: ['pg-native'], logLevel: 'error' });
 }
-for (const name of [...OURS, 'bench-start']) run(perry, ['compile', join('tests-pg', name + '.ts'), '-o', join(out, name)]);
+for (const name of [...OURS, 'bench-start']) {
+    run(perry, ['compile', join('tests-pg', name + '.ts'), '-o', join(out, name)]);
+    if (next !== '') run(next, ['compile', join('tests-pg', name + '.ts'), '-o', join(out, name + '-next')]);
+}
 
 const js = (cmd, name) => [cmd, [join(out, name + '.cjs')]];
 const RUNTIMES = {
@@ -39,6 +44,7 @@ const RUNTIMES = {
     Bun: OURS.map((name) => js('bun', name)),
     Perry: OURS.map((name) => [join(out, name), []]),
 };
+if (next !== '') RUNTIMES['Perry next'] = OURS.map((name) => [join(out, name + '-next'), []]);
 const names = Object.keys(RUNTIMES);
 const best = new Map(); // query → runtime → [ms, CPU ms]
 for (let r = 0; r < rounds; r++) {
@@ -60,15 +66,15 @@ await client.connect();
 const server = (await client.query('show server_version')).rows[0].server_version;
 await client.end();
 const word = (cmd) => run(cmd, ['--version']).stdout.trim();
-console.log(`${os.cpus()[0].model}, ${os.cpus().length} logical cores, ${process.platform} ${os.arch()}. Node.js ${process.version}, Bun ${word('bun')}, ${word(perry)}, PostgreSQL ${server}. Best of ${rounds} rounds.`);
+console.log(`${os.cpus()[0].model}, ${os.cpus().length} logical cores, ${process.platform} ${os.arch()}. Node.js ${process.version}, Bun ${word('bun')}, ${word(perry)}, ${next === '' ? '' : 'next: ' + word(next) + ', '}PostgreSQL ${server}. Best of ${rounds} rounds.`);
 
 const number = (n) => (n < 1 ? n.toFixed(3) : n < 100 ? n.toFixed(2) : n.toFixed(0));
 const table = (title, head, rows) => console.log(`\n**${title}**\n\n| ${head.join(' | ')} |\n|${head.map(() => '---').join('|')}|\n` + rows.map((r) => `| ${r.join(' | ')} |`).join('\n'));
 const queries = [...best.keys()].filter((q) => !q.startsWith('memory'));
 for (const [k, title] of [[0, 'Wall time per call, ms (median)'], [1, 'CPU time per call, ms']]) {
-    table(title, ['', ...names, 'Perry / Node.js'], queries.map((q) => {
+    table(title, ['', ...names, 'Perry / Node.js', ...(next === '' ? [] : ['Perry next / Node.js'])], queries.map((q) => {
         const of = (who) => best.get(q).get(who)[k];
-        return [q, ...names.map((who) => number(of(who))), (of('Perry') / of('Node.js')).toFixed(2)];
+        return [q, ...names.map((who) => number(of(who))), (of('Perry') / of('Node.js')).toFixed(2), ...(next === '' ? [] : [(of('Perry next') / of('Node.js')).toFixed(2)])];
     }));
 }
 
@@ -77,6 +83,7 @@ table('Memory of the process after all queries of the `pg` entry, MB (least of t
 
 // A short program: start, connect, one query, end.
 const START = { 'Node.js': js('node', 'bench-start'), Bun: js('bun', 'bench-start'), Perry: [join(out, 'bench-start'), []] };
+if (next !== '') START['Perry next'] = [join(out, 'bench-start-next'), []];
 const lives = new Map(Object.keys(START).map((who) => [who, []]));
 for (let i = 0; i < 31; i++) {
     for (const [who, [cmd, args]] of Object.entries(START)) {
@@ -95,3 +102,4 @@ table('A program that connects, runs `select 1` and ends', ['', ...Object.keys(S
     ['peak memory, MB', ...Object.values(START).map((c) => peak(c).toFixed(0))],
 ]);
 console.log(`\nThe Perry program is one file of ${(statSync(join(out, 'bench-start')).size / 1048576).toFixed(1)} MB.`);
+if (next !== '') console.log(`With the next Perry: ${(statSync(join(out, 'bench-start-next')).size / 1048576).toFixed(1)} MB.`);

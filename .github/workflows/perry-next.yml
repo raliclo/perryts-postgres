@@ -1,0 +1,73 @@
+name: Perry prerelease
+
+# The next Perry beside the published one. A prerelease may fail: that does not fail the run.
+# To take a newer one, change TAG and SHA256 together; the sum is written here on purpose, not read from the release.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perry-next-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TAG: nightly-v0.6.0-20270101-r551a1-g681cba95
+  SHA256: 3db690cf3ed7fb81598a3f858034439f1a6f6264054c01f0121970f62179cba3
+
+jobs:
+  next:
+    name: ${{ matrix.what }}, Perry prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [Answers, Speed]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: The prerelease
+        run: |
+          mkdir "$RUNNER_TEMP/perry-next" && cd "$RUNNER_TEMP/perry-next"
+          curl -fsSL --retry 3 -o ../perry-next.tar.gz "https://github.com/PerryTS/perry/releases/download/$TAG/perry-linux-x86_64.tar.gz"
+          echo "$SHA256  ../perry-next.tar.gz" | sha256sum -c
+          tar xzf ../perry-next.tar.gz
+          ./perry --version
+          echo "PERRY_NEXT=$PWD/perry" >> "$GITHUB_ENV"
+      - name: PostgreSQL
+        run: |
+          echo "PG_BIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" >> "$GITHUB_ENV"
+          PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
+      - name: Compile
+        if: matrix.what == 'Answers'
+        run: |
+          mkdir -p tests-pg/out
+          for f in run-ours streams json core; do "$PERRY_NEXT" compile tests-pg/$f.ts -o tests-pg/out/$f; done
+      - name: Every answer against pg
+        if: matrix.what == 'Answers'
+        run: node tests-pg/compare.mjs --ours ./tests-pg/out/run-ours
+      - name: Cursors and streams
+        if: ${{ !cancelled() && matrix.what == 'Answers' }}
+        run: ./tests-pg/out/streams
+      - name: Rows as JSON
+        if: ${{ !cancelled() && matrix.what == 'Answers' }}
+        run: ./tests-pg/out/json
+      - name: The driver's own API
+        if: ${{ !cancelled() && matrix.what == 'Answers' }}
+        run: ./tests-pg/out/core
+      - name: Taking turns with the published Perry
+        if: matrix.what == 'Speed'
+        shell: bash
+        run: |
+          npm install -g @perryts/perry
+          node tests-pg/runtimes.mjs --rounds 3 | tee -a "$GITHUB_STEP_SUMMARY"
